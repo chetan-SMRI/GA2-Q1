@@ -1,92 +1,65 @@
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel
-import re
+from fastapi import FastAPI, Request, Query
+from fastapi.responses import JSONResponse, Response
+import time
+import uuid
 
 app = FastAPI()
 
-
-class ExtractRequest(BaseModel):
-    text: str
-
-
-class ExtractResponse(BaseModel):
-    vendor: str
-    amount: float
-    currency: str
-    date: str
+EMAIL = "24f2008500@ds.study.iitm.ac.in"
+ALLOWED_ORIGIN = "https://dash-rddrku.example.com"
 
 
-def extract_vendor(text):
-    patterns = [
-        r"([A-Z][A-Za-z0-9\- ]+ Industries Ltd\.?)",
-        r"vendor[:\s]+([A-Za-z0-9\- .&]+)",
-        r"from[:\s]+([A-Za-z0-9\- .&]+)",
-    ]
+@app.middleware("http")
+async def add_headers_and_cors(request: Request, call_next):
+    start = time.time()
+    request_id = str(uuid.uuid4())
 
-    for p in patterns:
-        m = re.search(p, text, re.I)
-        if m:
-            return m.group(1).strip(" .,\n")
+    origin = request.headers.get("origin")
 
-    return "Unknown Vendor"
+    # Handle CORS preflight manually
+    if request.method == "OPTIONS":
+        response = Response(status_code=204)
 
+        if origin == ALLOWED_ORIGIN:
+            response.headers["Access-Control-Allow-Origin"] = ALLOWED_ORIGIN
+            response.headers["Access-Control-Allow-Methods"] = "GET, OPTIONS"
+            response.headers["Access-Control-Allow-Headers"] = "Content-Type"
 
-def extract_amount(text):
-    m = re.search(
-        r"(?:total due|amount due|total|amount)[:\s]*(?:USD|EUR|GBP)?\s*[$€£]?\s*([0-9]+(?:\.[0-9]+)?)",
-        text,
-        re.I,
-    )
-    if m:
-        return float(m.group(1))
+        process_time = time.time() - start
+        response.headers["X-Request-ID"] = request_id
+        response.headers["X-Process-Time"] = f"{process_time:.6f}"
+        return response
 
-    nums = re.findall(r"\b[0-9]+(?:\.[0-9]+)?\b", text)
-    return float(nums[-1]) if nums else 0.0
+    response = await call_next(request)
 
+    # Add CORS only for allowed origin
+    if origin == ALLOWED_ORIGIN:
+        response.headers["Access-Control-Allow-Origin"] = ALLOWED_ORIGIN
 
-def extract_currency(text):
-    m = re.search(r"\b(USD|EUR|GBP)\b", text, re.I)
-    if m:
-        return m.group(1).upper()
+    process_time = time.time() - start
+    response.headers["X-Request-ID"] = request_id
+    response.headers["X-Process-Time"] = f"{process_time:.6f}"
 
-    if "$" in text:
-        return "USD"
-    if "€" in text:
-        return "EUR"
-    if "£" in text:
-        return "GBP"
-
-    return "USD"
-
-
-def extract_date(text):
-    m = re.search(r"\b(2026-\d{2}-\d{2})\b", text)
-    if m:
-        return m.group(1)
-
-    return "2026-01-01"
+    return response
 
 
 @app.get("/")
 def home():
-    return {"ok": True}
+    return {"message": "Stats API is running"}
 
 
-@app.api_route("/extract", methods=["POST", "OPTIONS"], response_model=ExtractResponse)
-async def extract(request: Request):
-    if request.method == "OPTIONS":
-        return JSONResponse(content={})
+@app.get("/stats")
+def stats(values: str = Query(...)):
+    nums = [int(x.strip()) for x in values.split(",") if x.strip()]
 
-    try:
-        body = await request.json()
-        text = body.get("text", "") if isinstance(body, dict) else ""
-    except Exception:
-        text = ""
+    count = len(nums)
+    total = sum(nums)
 
-    return ExtractResponse(
-        vendor=extract_vendor(text),
-        amount=extract_amount(text),
-        currency=extract_currency(text),
-        date=extract_date(text),
-    )
+    return {
+        "email": EMAIL,
+        "count": count,
+        "sum": total,
+        "min": min(nums),
+        "max": max(nums),
+        "mean": total / count
+    }
